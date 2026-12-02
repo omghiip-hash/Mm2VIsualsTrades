@@ -1,3 +1,8 @@
+-- bladecute | Run as a LocalScript in StarterPlayerScripts.
+-- Optional integration: the experience's successful-trade handler can set
+-- LocalPlayer:SetAttribute("BladecuteLastTradedPlayer", partner.Name).
+-- The manual name and selected mode survive GUI restarts on the same client.
+
 local Players = game:GetService("Players")
 local Input = game:GetService("UserInputService")
 local Tweens = game:GetService("TweenService")
@@ -645,52 +650,110 @@ function UI.settings(parent, player)
     refresh()
 end
 
-function UI.tradeSide(parent, title, index, offer, pick, remove)
-    local box = round(frame(parent, U(index/2,index*4,0,36), U(0.5,-4,1,-86), C.panel), 9)
-    label(box, title, px(56,4), U(1,-124,0,24), 16, C.ink, true)
-    local name = label(box, "", px(56,27), U(1,-62,0,22), 12, C.lilac)
-    button(box, "+ Add", U(1,-68,0,8), px(60,29), C.purple, function() pick(offer, title) end)
-    frame(box, px(6,54), U(1,-12,0,1), C.line)
-    local list = scroll(box, px(6,61), U(1,-12,1,-67))
-    make("UIGridLayout", list, {CellSize = U(0.5,-6,0,81), CellPadding = px(5,5),
-        SortOrder = Enum.SortOrder.LayoutOrder, FillDirectionMaxCells = 2})
-    local tiles = {}
-    local function draw()
-        local offered = {}
-        for _, entry in ipairs(catalog) do
-            if offer[entry.key] then table.insert(offered, entry) end
+local charcoal,slotColor=hex("292929"),hex("383838")
+local function squareButton(parent,text,pos,size,color,callback)
+    local b=button(parent,text,pos,size,color,callback)
+    b:FindFirstChildOfClass("UICorner"):Destroy()
+    return b
+end
+local function itemColor(entry)
+    return entry.family=="Ancient" and hex("7626D2") or hex("B51488")
+end
+local function itemCaption(tile,entry)
+    local strip=frame(tile,U(0,0,1,-18),U(1,0,0,18),itemColor(entry))
+    if entry.family=="Chroma" then make("UIGradient",strip,{Color=rainbow});strip.BackgroundColor3=C.white end
+    local caption=label(strip,entry.name,px(1,0),U(1,-2,1,0),11,C.white,true)
+    caption.TextXAlignment=Enum.TextXAlignment.Center
+end
+
+-- Paginate the local collection to bound thumbnail allocations on low-memory clients.
+local function itemGrid(parent,choose)
+    local root=frame(parent,px(0,0),U(1,0,1,0),charcoal)
+    local category,page="Weapons",1
+    local search=textbox(root,"Search",U(.55,0,0,2),U(.44,0,0,26))
+    local grid=frame(root,px(2,32),U(1,-4,1,-62))
+    local cells,visible={},{}
+    local refresh
+    for i,cat in ipairs({"Weapons","Pets"}) do
+        squareButton(root,cat,U((i-1)*.26,0,0,1),U(.255,0,0,28),slotColor,function()
+            category,page=cat,1;refresh()
+        end)
+    end
+    for i=1,12 do
+        local cell=squareButton(grid,"",U(((i-1)%4)/4,1,math.floor((i-1)/4)/3,1),U(.25,-3,1/3,-3),slotColor,function()
+            if visible[i] then choose(visible[i]) end
+        end)
+        cells[i]=cell
+    end
+    local info=label(root,"",px(40,0),U(1,-80,0,25),11,C.sub)
+    info.Position=U(0,40,1,-26);info.TextXAlignment=Enum.TextXAlignment.Center
+    for _,step in ipairs({-1,1}) do
+        squareButton(root,step<0 and "‹" or "›",U(step<0 and 0 or 1,step<0 and 1 or -36,1,-27),px(35,25),slotColor,function()
+            page+=step;refresh()
+        end)
+    end
+    local offer
+    refresh=function()
+        local matches={}
+        for _,entry in ipairs(catalog) do
+            if count(bag,entry.key)>(offer and count(offer,entry.key) or 0) and (entry.category=="Pets")==(category=="Pets")
+                and entry.name:lower():find(search.Text:lower(),1,true) then table.insert(matches,entry) end
         end
-        local n = math.max(4,#offered)
-        for i = 1, math.max(n,#tiles) do
-            local entry, slot = offered[i], tiles[i]
-            if not slot then
-                local tile = round(frame(list, px(0,0), px(0,0), C.row), 6)
-                tile.LayoutOrder = i
-                local plus = button(tile, "+", px(0,0), U(1,0,1,0), C.row, function() pick(offer, title) end)
-                plus.TextColor3, plus.TextSize = C.muted, 22
-                local qty = label(tile, "", px(4,1), px(32,18), 10, C.lilac, true)
-                local caption = label(tile, "", px(3,56), U(1,-6,0,23), 11, C.ink, true)
-                caption.TextXAlignment = Enum.TextXAlignment.Center
-                slot = {tile = tile, plus = plus, qty = qty, caption = caption}
-                local function subtract() if slot.entry then remove(offer, slot.entry) end end
-                slot.minus = button(tile, "−", U(1,-24,0,2), px(22,22), C.panel, subtract)
-                tiles[i] = slot
-            end
-            slot.tile.Visible = i <= n
-            if slot.entry ~= entry then
-                if slot.art then slot.art:Destroy(); slot.art = nil end
-                if entry then
-                    slot.art = icon(slot.tile, entry, U(0.5,-20,0,14), px(40,40))
-                    slot.caption.Text = entry.name
+        local total=math.max(1,math.ceil(#matches/12));page=math.clamp(page,1,total)
+        info.Text=#matches==0 and "No visual items" or ("%s   %d / %d"):format(category,page,total)
+        for i,cell in ipairs(cells) do
+            local e=matches[(page-1)*12+i]
+            if visible[i]~=e then
+                local previous=cell:FindFirstChild("Item")
+                if previous then previous:Destroy() end
+                if e then
+                    local tile=frame(cell,px(0,0),U(1,0,1,0));tile.Name="Item"
+                    local art=icon(tile,e,U(.5,0,.42,0),U(.68,0,.68,0))
+                    art.AnchorPoint=Vector2.new(.5,.5)
+                    make("UIAspectRatioConstraint",art,{AspectRatio=1})
+                    itemCaption(tile,e)
                 end
-                slot.entry = entry
+                visible[i]=e
             end
-            slot.plus.Visible, slot.minus.Visible = not entry, entry ~= nil
-            slot.caption.Visible, slot.qty.Visible = entry ~= nil, entry ~= nil
-            if entry then slot.qty.Text = "×" .. offer[entry.key] end
+            cell.Visible=e~=nil
         end
     end
-    local portrait=make("ImageLabel",box,{Position=px(6,5),Size=px(44,44),BackgroundColor3=C.row,BorderSizePixel=0})
+    search:GetPropertyChangedSignal("Text"):Connect(guarded(function() page=1;refresh() end))
+    return {root=root,refresh=refresh,setOffer=function(value) offer=value;page=1;refresh() end}
+end
+
+function UI.tradeSide(parent,title,index,offer,pick,remove)
+    local box=frame(parent,U(.5,4,0,index*132),U(.5,-4,0,130),charcoal)
+    squareButton(box,title:upper(),px(0,0),px(122,26),charcoal,function() pick(offer,title) end)
+    local name=label(box,"",px(125,0),U(1,-151,0,26),11,C.sub)
+    name.TextXAlignment=Enum.TextXAlignment.Right
+    local slots={}
+    for i=1,4 do
+        local record={}
+        record.tile=squareButton(box,"",U((i-1)/4,1,0,29),U(.25,-3,0,96),slotColor,function()
+            if record.entry then remove(offer,record.entry) else pick(offer,title) end
+        end)
+        slots[i]=record
+    end
+    local function draw()
+        local entries={}
+        for _,entry in ipairs(catalog) do if offer[entry.key] then table.insert(entries,entry) end end
+        for i,slot in ipairs(slots) do
+            local entry=entries[i]
+            if slot.entry~=entry then
+                if slot.art then slot.art:Destroy();slot.art=nil end
+                if entry then
+                    slot.art=frame(slot.tile,px(0,0),U(1,0,1,0))
+                    icon(slot.art,entry,U(.5,-24,0,8),px(48,48))
+                    itemCaption(slot.art,entry)
+                    slot.qty=label(slot.art,"",px(3,1),px(35,16),10,C.white)
+                end
+                slot.entry=entry
+            end
+            if entry then slot.qty.Text="×"..offer[entry.key] end
+        end
+    end
+    local portrait=make("ImageLabel",box,{Position=U(1,-24,0,1),Size=px(24,24),BackgroundColor3=C.row,BorderSizePixel=0})
     -- A local block avatar represents a test name without borrowing a real identity.
     local dummy=make("ViewportFrame",portrait,{Size=U(1,0,1,0),BackgroundColor3=C.row,
         BorderSizePixel=0,Ambient=Color3.fromRGB(205,205,205)})
@@ -899,6 +962,17 @@ local function main()
     local selectPage, refreshTrade, closePicker, cancelBinding, startTrade, endTrade
     local gameInv=floating(surface,"VisualInventory",4)
     local gameTrade=floating(surface,"VisualTrade",5)
+    local covering,restoreMenu={},false
+    local function coverMenu(key,active)
+        if active and not covering[key] then
+            if not next(covering) then restoreMenu=anchor.Visible end
+            covering[key]=true
+            anchor.Visible=false
+        elseif not active and covering[key] then
+            covering[key]=nil
+            if not next(covering) then anchor.Visible=restoreMenu end
+        end
+    end
     local savedBag=readSaved(player,"BladecuteInventory")
     for _,entry in ipairs(catalog) do
         local n=savedBag[entry.key];if type(n)=="number" and n>0 then bag[entry.key]=math.floor(n) end
@@ -913,22 +987,27 @@ local function main()
     local visuals = pages.Visuals
     local home = frame(visuals, px(0,0), U(1,0,1,0))
     local deal = frame(gameTrade.box, px(10,8), U(1,-20,1,-16))
-    local picker = round(frame(gameTrade.box, px(0,0), U(1,0,1,0), C.panel), 9)
-    picker.Name, picker.Visible = "VisualInventoryPicker", false
-    local pickerTitle = label(picker, "", px(10,4), U(1,-85,0,30), 16, C.ink, true)
-    button(picker, "Back", U(1,-71,0,5), px(62,27), C.row, function() closePicker() end)
-    local inventoryList,selected
+    gameTrade.box.BackgroundColor3=hex("161616")
+    deal.BackgroundColor3=charcoal;deal.BackgroundTransparency=0
+    local picker=frame(deal,px(2,94),U(.5,-4,1,-96),charcoal)
+    local activeOffer=trade.mine
+    local pickerTitle=label(deal,"",px(10,44),U(.5,-20,0,30),13,C.sub)
+    local inventoryList,selected,nativeRefresh
     local function saveBag()
         player:SetAttribute("BladecuteInventory",JSON:JSONEncode(bag))
         if inventoryList then inventoryList.refresh() end
+        if nativeRefresh then nativeRefresh() end
     end
     local library=UI.library(pages.Player,function(entry,view)
         VisualInventory.change(entry,view.owned and -1 or 1)
         saveBag();view.refresh()
         if trade.active then refreshTrade() end
     end)
-    local pickList=UI.library(picker,function(entry,view)
-        if VisualTrade.change(view.offer,entry,1) then closePicker() end
+    local pickList=itemGrid(picker,function(entry)
+        local distinct=0
+        for _ in pairs(activeOffer) do distinct+=1 end
+        if distinct>=4 and not activeOffer[entry.key] then pickerTitle.Text="Four slots filled. Remove an item first.";return end
+        if VisualTrade.change(activeOffer,entry,1) then refreshTrade() end
     end)
     local function mountPlayer() library.mount(pages.Player,px(0,117),U(1,0,1,-117),nil) end
     Player.controls(pages.Player,library,function() saveBag();if trade.active then refreshTrade() end end)
@@ -950,40 +1029,69 @@ local function main()
         gameInv.target=nil;gameInv.layout();inventoryList.refresh();gameInv.show(true)
     end)
     -- Observe visibility through the entire native hierarchy; never replace native handlers.
-    local watched,links=nil,{}
+    local watched,links,containers=nil,{},{}
     local function unbind()
+        coverMenu("Inventory",false)
+        nativeRefresh=nil
         for _,c in ipairs(links) do c:Disconnect() end
         table.clear(links)
+        for _,node in ipairs(containers) do node:Destroy() end
+        table.clear(containers)
     end
     table.insert(external,{Disconnect=unbind})
     local function bindInventory()
         local gui=host:FindFirstChild("MainGUI")
         local gameFrame=gui and gui:FindFirstChild("Game")
-        local inv=gameFrame and gameFrame:FindFirstChild("Inventory")
+        local inv=gameFrame and gameFrame:FindFirstChild("Inventory") or gui and gui:FindFirstChild("Inventory")
         local target=inv and (inv:FindFirstChild("Main") or inv)
         if target and not target:IsA("GuiObject") then target=nil end
-        if target==watched then return end
+        if watched==target and nativeRefresh then return end
         unbind();watched=target
-        if not target then gameInv.target=nil;gameInv.show(false);return end
-        local function sync()
+        if not target then return end
+        -- Parent this private collection tab to the game's panel. Its visibility,
+        -- position, scale and lifetime then follow the native inventory directly.
+        local toggle=squareButton(target,"Visual items",U(1,-116,1,-29),px(112,25),charcoal,function() end)
+        toggle.ZIndex=90
+        local panel=frame(target,U(.11,0,.12,0),U(.73,0,.79,0),charcoal)
+        panel.Name="BladecuteLocalCollection";panel.ZIndex=89;panel.Active=true
+        table.insert(containers,toggle);table.insert(containers,panel)
+        local title=label(panel,"Visual items",px(5,0),U(1,-110,0,24),13,C.white,true)
+        local chosen
+        local grid=itemGrid(panel,function(entry)
+            chosen=entry;title.Text=entry.name.."  ×"..count(bag,entry.key)
+        end)
+        grid.root.Position=px(2,28);grid.root.Size=U(1,-4,1,-30)
+        squareButton(panel,"Remove one",U(1,-97,0,0),px(94,24),slotColor,function()
+            if chosen then
+                VisualInventory.change(chosen,-1);saveBag();library.refresh()
+                title.Text=chosen.name.."  ×"..count(bag,chosen.key)
+                if trade.active then refreshTrade() end
+            end
+        end)
+        local function nonempty() return next(bag)~=nil end
+        local userOpen=true
+        nativeRefresh=function()
+            panel.Visible=userOpen and nonempty()
+            toggle.Text=panel.Visible and "Game items" or "Visual items"
+            if panel.Visible then grid.refresh() end
+        end
+        toggle.Activated:Connect(guarded(function() userOpen=not panel.Visible;nativeRefresh() end))
+        local function nativeVisibility()
             local node=target
             while node and node~=host do
                 if (node:IsA("GuiObject") and not node.Visible) or (node:IsA("ScreenGui") and not node.Enabled) then break end
                 node=node.Parent
             end
-            gameInv.target=node==host and target or nil
-            gameInv.layout();inventoryList.refresh();gameInv.show(node==host)
+            coverMenu("Inventory",node==host)
         end
         local node=target
         while node and node~=host do
             local prop=node:IsA("GuiObject") and "Visible" or (node:IsA("ScreenGui") and "Enabled")
-            if prop then table.insert(links,node:GetPropertyChangedSignal(prop):Connect(guarded(sync))) end
+            if prop then table.insert(links,node:GetPropertyChangedSignal(prop):Connect(guarded(nativeVisibility))) end
             node=node.Parent
         end
-        for _,prop in ipairs({"AbsolutePosition","AbsoluteSize"}) do
-            table.insert(links,target:GetPropertyChangedSignal(prop):Connect(gameInv.layout))
-        end
-        sync()
+        nativeVisibility()
+        nativeRefresh()
     end
     local function treeChanged(node)
         if node==watched or node.Name=="Main" or node.Name=="Inventory" or node.Name=="Game" or node.Name=="MainGUI" then task.defer(guarded(bindInventory)) end
@@ -1009,14 +1117,13 @@ local function main()
     preview(previewEntries.ChromaFang, 0.57)
     local arrows = label(hero, "⇄", U(0.44,0,0.51,0), U(0.12,0,0,68), 24, C.violet, true)
     arrows.TextXAlignment = Enum.TextXAlignment.Center
-    local tradeStatus = label(deal, "", px(0,0), U(1,0,0,30), 15, C.lilac, true)
+    local tradeStatus = label(deal, "", px(10,10), U(.5,-16,0,30), 13, C.lilac, true)
     local sides = {}
     local function pick(offer, title)
         if not trade.active then return end
-        pickerTitle.Text = "Visual inventory  /  " .. title
-        deal.Visible, picker.Visible = false, true
-        pickList.mount(picker, px(9,43), U(1,-18,1,-51), offer)
-        status.Text = "Choose an item from your visual inventory."
+        activeOffer=offer
+        pickerTitle.Text="Adding to "..title
+        pickList.setOffer(offer)
     end
     local function remove(offer, entry)
         if VisualTrade.change(offer, entry, -1) then
@@ -1024,30 +1131,27 @@ local function main()
             refreshTrade()
         end
     end
-    sides[1] = UI.tradeSide(deal, "My Offer", 0, trade.mine, pick, remove)
+    sides[1] = UI.tradeSide(deal, "Your Offer", 0, trade.mine, pick, remove)
     sides[2] = UI.tradeSide(deal, "Their Offer", 1, trade.theirs, pick, remove)
-    local accept = button(deal, "Accept", U(0.5,4,1,-40), U(0.5,-4,0,40), C.green, function()
+    local accept = squareButton(deal, "ACCEPT", U(.62,0,1,-106), U(.26,0,0,35), hex("565656"), function()
         VisualTrade.accept(refreshTrade)
     end)
-    button(deal, "Cancel", U(0,0,1,-40), U(0.5,-4,0,40), C.red, function()
+    squareButton(deal, "DECLINE", U(.59,0,1,-55), U(.32,0,0,44), hex("C60000"), function()
         endTrade()
         status.Text = "Local trade cancelled."
     end)
     refreshTrade = function()
         local labels = {edit = "Editing offers", waiting = "Reviewing offers", ready = "Ready to confirm", complete = "Confirmed"}
         tradeStatus.Text = "Local simulation   /   " .. labels[trade.phase] .. (trade.theirReady and "   •   Their offer accepted" or "")
-        sides[2].box.BackgroundColor3=trade.theirReady and C.green or C.panel
+        sides[2].box.BackgroundColor3=trade.theirReady and C.green or charcoal
         accept.Text = trade.phase == "waiting" and ("Wait  " .. trade.seconds .. "s")
-            or (trade.phase == "ready" and "Confirm" or "Accept")
+            or (trade.phase == "ready" and "CONFIRM" or "ACCEPT")
         for _, side in ipairs(sides) do side.draw() end
+        pickList.refresh()
         if trade.phase == "complete" then
             gameTrade.show(false)
+            coverMenu("Trade",false)
         end
-    end
-    closePicker = function()
-        picker.Visible, deal.Visible = false, true
-        refreshTrade()
-        status.Text = "Build an offer on either side."
     end
     startTrade=function()
         VisualTrade.reset()
@@ -1059,15 +1163,17 @@ local function main()
             sides[i].portrait.Image=avatar and ("rbxthumb://type=AvatarHeadShot&id="..avatar.UserId.."&w=150&h=150") or ""
             sides[i].dummy.Visible=avatar==nil
         end
-        picker.Visible,deal.Visible=false,true
+        picker.Visible,deal.Visible=true,true
+        pick(trade.mine,"Your Offer")
         gameTrade.show(true)
+        coverMenu("Trade",true)
         refreshTrade()
         status.Text = note or "Build an offer on either side."
     end
-    endTrade=function() VisualTrade.reset();picker.Visible=false;gameTrade.show(false) end
+    endTrade=function() VisualTrade.reset();picker.Visible=false;gameTrade.show(false);coverMenu("Trade",false) end
     button(home,"Start Visual Trade",U(0,0,1,-49),U(1,0,0,49),C.purple,startTrade).TextSize=17
     cancelBinding=keybinds(pages.SOS,player,{
-        Menu=function() anchor.Visible=not anchor.Visible end,
+        Menu=function() anchor.Visible=not anchor.Visible;restoreMenu=anchor.Visible end,
         Trade=function() if gameTrade.open then endTrade() else startTrade() end end,
         Their=function()
             if not trade.active then return end
